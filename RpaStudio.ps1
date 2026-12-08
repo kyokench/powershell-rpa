@@ -224,10 +224,10 @@ function Set-StepState([int]$rowNumber, [string]$state) {
  $row.DefaultCellStyle.BackColor=$color
  $row.DefaultCellStyle.SelectionBackColor=$color
  $row.DefaultCellStyle.SelectionForeColor=[Drawing.Color]::Black
- if($state -in @('実行中','エラー','中断')) {
+ if($state -in @('実行中','エラー','中断') -and -not $row.Displayed) {
   $grid.FirstDisplayedScrollingRowIndex=$rowNumber-1
  }
- $grid.Refresh()
+ $grid.InvalidateRow($row.Index)
 }
 function Write-Log($message) { $log.AppendText(('[' + (Get-Date -Format HH:mm:ss) + '] ' + $message + "`r`n")) }
 function Get-Steps([switch]$SelectedOnly) {
@@ -1125,6 +1125,8 @@ function Invoke-Scenario([switch]$SelectedOnly) {
   foreach ($s in $steps) {
    Wait-Rpa 0
    $activeStep=$s; $index++
+   $excelWrite=$s.Action -eq 'Excelセル入力' -or ($s.Action -eq '日付入力' -and $s.Target -and ($s.Target|ConvertFrom-Json).Kind -eq 'Excel')
+   if($flowActive -and $excelWrite -and [int]$s.Delay -eq 0){Start-ExcelWriteBatch}else{Stop-ExcelWriteBatch}
    if($s.Action -in $flowActions){
     Set-StepState $s.RowNumber '実行中'
     $flowActive=Invoke-DateFlow $s $flowStack $flowActive $script:ScenarioDateBase
@@ -1202,6 +1204,7 @@ function Invoke-Scenario([switch]$SelectedOnly) {
   }
  }
  finally {
+  try{Stop-ExcelWriteBatch}catch{Write-Log ('Excelの画面更新設定の復元に失敗しました: '+$_.Exception.Message)}
   $script:running=$false; $grid.Enabled=$true; $grid.ReadOnly=$false
   $script:ScenarioDateBase=$null
   $script:RpaVariables=$null

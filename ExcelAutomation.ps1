@@ -3,6 +3,19 @@ $script:ExcelApp=$null
 $script:ExcelBook=$null
 $script:ExcelSheetName=$null
 $script:ExcelVisible=$true
+$script:ExcelScreenUpdatingBeforeBatch=$null
+function Start-ExcelWriteBatch {
+ if($null -ne $script:ExcelApp -and $null -eq $script:ExcelScreenUpdatingBeforeBatch){
+  $script:ExcelScreenUpdatingBeforeBatch=[bool]$script:ExcelApp.ScreenUpdating
+  $script:ExcelApp.ScreenUpdating=$false
+ }
+}
+function Stop-ExcelWriteBatch {
+ if($null -ne $script:ExcelScreenUpdatingBeforeBatch){
+  try{if($null -ne $script:ExcelApp){$script:ExcelApp.ScreenUpdating=$script:ExcelScreenUpdatingBeforeBatch}}
+  finally{$script:ExcelScreenUpdatingBeforeBatch=$null}
+ }
+}
 function Release-ExcelObject($object){
  if($null -ne $object -and [Runtime.InteropServices.Marshal]::IsComObject($object)){
   [void][Runtime.InteropServices.Marshal]::ReleaseComObject($object)
@@ -81,6 +94,11 @@ function Set-ExcelCellClipboard([string]$value) {
  if($value.Length){[Windows.Forms.Clipboard]::SetText($value)}
  else{[Windows.Forms.Clipboard]::Clear()}
 }
+function Update-ExcelReadCalculation {
+ $state=$script:ExcelApp.CalculationState
+ if($script:ExcelApp.Calculation -ne -4105 -or $state -eq 2){$script:ExcelApp.Calculate()}
+ while($script:ExcelApp.CalculationState -ne 0){Wait-Rpa 20}
+}
 function Invoke-ExcelStep($step){
  Wait-Rpa 0
  $day=if($script:ScenarioDateBase){$script:ScenarioDateBase}else{Get-RpaToday}
@@ -133,12 +151,12 @@ function Invoke-ExcelStep($step){
    $sheets=$null;$sheet=$null;$range=$null
    try{
     $sheets=$script:ExcelBook.Worksheets;$sheet=$sheets.Item($sheetName)
-    $range=$sheet.Range((Resolve-ExcelCellAddress $target.Cell $day))
-    if($range.CountLarge -ne 1){throw '入力先は1セルを指定してください。'}
+    $cellAddress=Resolve-ExcelCellAddress $target.Cell $day
+    $range=$sheet.Range($cellAddress)
     $inputText=Expand-RpaVariables $step.Value
     $range.NumberFormat='@'
     $range.Value2=$inputText
-    Write-Log "Excelセル入力先: $sheetName!$($range.Address())"
+    Write-Log "Excelセル入力先: $sheetName!$cellAddress"
    }finally{Release-ExcelObject $range;Release-ExcelObject $sheet;Release-ExcelObject $sheets}
   }
   {$_ -in @('Excelセル選択','Excelセルコピー','Excelセル値を変数に保存','Excelシート印刷','ExcelシートPDF保存')} {
@@ -155,16 +173,17 @@ function Invoke-ExcelStep($step){
       $script:ExcelSheetName=[string]$sheet.Name
      }
      {$_ -in @('Excelセルコピー','Excelセル値を変数に保存')} {
-      $range=$sheet.Range((Resolve-ExcelCellAddress $target.Cell $day))
-      $script:ExcelApp.Calculate()
+      $cellAddress=Resolve-ExcelCellAddress $target.Cell $day
+      $range=$sheet.Range($cellAddress)
+      Update-ExcelReadCalculation
       if($step.Action -eq 'Excelセルコピー'){
        Set-ExcelCellClipboard ([string]$range.Value2)
-       Write-Log "Excelセルをクリップボードにコピーしました: $sheetName!$($range.Address())"
+       Write-Log "Excelセルをクリップボードにコピーしました: $sheetName!$cellAddress"
       }else{
        $name=([string]$step.Value).Trim()
        Assert-RpaVariableName $name
        $script:RpaVariables[$name]=[string]$range.Value2
-       Write-Log "Excelセルの値を変数「$name」に保存しました: $sheetName!$($range.Address())"
+       Write-Log "Excelセルの値を変数「$name」に保存しました: $sheetName!$cellAddress"
       }
      }
      'Excelシート印刷' { $sheet.PrintOut() }
