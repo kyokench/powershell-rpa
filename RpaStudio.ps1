@@ -90,7 +90,7 @@ $positionTimer.Add_Tick({
 })
 $positionTimer.Start()
 $excelCellActions=@('Excelセル入力','Excelセル選択','Excelセルコピー','Excelセル値を変数に保存')
-$excelActions=@('Excelブックを開く','Excelシート選択')+$excelCellActions+@('Excelシート印刷','ExcelシートPDF保存','Excelブック保存','Excelブックを閉じる')
+$excelActions=@('Excelブックを開く','Excelシート選択')+$excelCellActions+@('Excelシート印刷','ExcelシートPDF保存','Excelブック保存','Excelブックを名前を付けて保存','Excelブックを閉じる')
 $actions = @('待機','マウス移動','左クリック','ダブルクリック','右クリック','文字入力','キー送信','URLを開く','アプリ起動','要素クリック','要素入力','要素フォーカス','ID入力','パスワード入力','Web用URLを開く','ウェブ要素クリック','ウェブ要素入力','日付入力','ウィンドウをアクティブ化','RPA終了','画像クリック','画像ダブルクリック','画像待機') + $excelActions
 $actionColumn = New-Object Windows.Forms.DataGridViewComboBoxColumn
 $actions += @('メール作成','Outlookをアクティブ化')
@@ -268,6 +268,7 @@ function Check-Steps($steps, [switch]$DecryptSecrets) {
   if($s.Action -eq 'Excelブックを開く'){
    if(-not [IO.Path]::IsPathRooted([string]$s.Value) -or [IO.Path]::GetExtension([string]$s.Value) -notin @('.xlsx','.xlsm','.xlsb','.xls')){throw 'ExcelブックにはExcelファイルの絶対パスを指定してください。'}
   }
+  if($s.Action -eq 'Excelブックを名前を付けて保存'){$null=Resolve-ExcelSaveAsPath $s.Value (Get-RpaToday) -ValidateTemplate}
   if($s.Action -eq 'Excelシート選択' -and [string]::IsNullOrWhiteSpace($s.Value)){throw 'Excelのシート名を値に入力してください。'}
   if($s.Action -eq 'Excelセル値を変数に保存'){Assert-RpaVariableName $s.Value.Trim()}
   if($s.Action -in $excelCellActions -or ($dateTarget -and $dateTarget.Kind -eq 'Excel')){
@@ -706,6 +707,13 @@ $excelSetup = New-Button 'Excel操作設定' {
   if($target.Kind -eq 'Excel'){$sheetBox.Text=[string]$target.Sheet;$cellBox.Text=[string]$target.Cell;if($target.FileName){$pdfName.Text=[string]$target.FileName}}
  }catch{}
  $browse.Add_Click({
+  if($kind.SelectedItem -eq 'Excelブックを名前を付けて保存'){
+   $saveDialog=New-Object Windows.Forms.SaveFileDialog
+   $saveDialog.Filter='Excelブック (*.xlsx)|*.xlsx|マクロ有効ブック (*.xlsm)|*.xlsm|バイナリブック (*.xlsb)|*.xlsb|Excel 97-2003ブック (*.xls)|*.xls'
+   $saveDialog.DefaultExt='xlsx';$saveDialog.AddExtension=$true;$saveDialog.OverwritePrompt=$false
+   try{if($saveDialog.ShowDialog($dialog) -eq 'OK'){$valueBox.Text=$saveDialog.FileName}}finally{$saveDialog.Dispose()}
+   return
+  }
   if($kind.SelectedItem -eq 'ExcelシートPDF保存'){
    $folderDialog=New-Object Windows.Forms.FolderBrowserDialog
    $folderDialog.Description='日付名のPDFを保存するフォルダーを選択'
@@ -717,14 +725,18 @@ $excelSetup = New-Button 'Excel操作設定' {
  })
  $updateExcelFields={
   $isCell=$kind.SelectedItem -in $excelCellActions
-  $valueLabel.Text=if($kind.SelectedItem -eq 'Excelセル値を変数に保存'){'変数名（例：部署名 → {変数:部署名} で使用）'}else{'値（シート選択：{年月}・{年月-1} 可／PDF：保存先）'}
+  $valueLabel.Text=switch($kind.SelectedItem){
+   'Excelセル値を変数に保存' {'変数名（例：部署名 → {変数:部署名} で使用）'}
+   'Excelブックを名前を付けて保存' {'保存先の絶対パス（例：C:\作業\注文_{日付}.xlsx、変数も使用可）'}
+   default {'値（シート選択：{年月}・{年月-1} 可／PDF：保存先）'}
+  }
   $sheetBox.Enabled=$isCell -or $kind.SelectedItem -in @('Excelシート印刷','ExcelシートPDF保存')
   $cellBox.Enabled=$isCell
-  $browse.Enabled=$kind.SelectedItem -in @('Excelブックを開く','ExcelシートPDF保存')
+  $browse.Enabled=$kind.SelectedItem -in @('Excelブックを開く','ExcelシートPDF保存','Excelブックを名前を付けて保存')
   $isPdf=$kind.SelectedItem -eq 'ExcelシートPDF保存'
   $monthFolder.Visible=$isPdf
   $pdfLabel.Visible=$isPdf;$pdfName.Visible=$isPdf
-  $valueBox.Enabled=$kind.SelectedItem -in @('Excelブックを開く','Excelシート選択','Excelセル入力','ExcelシートPDF保存','Excelセル値を変数に保存')
+  $valueBox.Enabled=$kind.SelectedItem -in @('Excelブックを開く','Excelシート選択','Excelセル入力','ExcelシートPDF保存','Excelセル値を変数に保存','Excelブックを名前を付けて保存')
  }
  $kind.Add_SelectedIndexChanged($updateExcelFields)
  & $updateExcelFields
@@ -732,6 +744,10 @@ $excelSetup = New-Button 'Excel操作設定' {
  $cancel=New-Object Windows.Forms.Button;$cancel.Text='キャンセル';$cancel.DialogResult='Cancel';$cancel.SetBounds(470,302,87,28)
  $dialog.Controls.Add($ok);$dialog.Controls.Add($cancel);$dialog.AcceptButton=$ok;$dialog.CancelButton=$cancel
  $ok.Add_Click({
+  if($kind.SelectedItem -eq 'Excelブックを名前を付けて保存'){
+   try{$null=Resolve-ExcelSaveAsPath $valueBox.Text (Get-RpaToday) -ValidateTemplate}
+   catch{[void][Windows.Forms.MessageBox]::Show($dialog,$_.Exception.Message,'入力エラー');return}
+  }
   if($kind.SelectedItem -in $excelCellActions){
    try{$null=Resolve-ExcelCellAddress $cellBox.Text ([datetime]::Today)}
    catch{[void][Windows.Forms.MessageBox]::Show($dialog,$_.Exception.Message,'入力エラー');return}
