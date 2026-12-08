@@ -28,7 +28,7 @@ function Resolve-ExcelPdfName($target,[datetime]$day,[switch]$ValidateTemplate) 
  return $name
 }
 function Resolve-ExcelPdfFolder([string]$path,[datetime]$day) {
- $dynamic=$path -match '\{年月(?:[+-][0-9]{1,5})?\}'
+ $dynamic=$path -match '\{年月(?:[+-][0-9]{1,5})?\}|\{変数:[^{}]+\}'
  $folder=[IO.Path]::GetFullPath((Expand-RpaVariables (Expand-RpaDateTokens $path $day)))
  if(Test-Path -LiteralPath $folder -PathType Container){return $folder}
  $parent=[IO.Path]::GetDirectoryName($folder)

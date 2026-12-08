@@ -36,6 +36,8 @@ function Assert-ScenarioFlow($steps) {
   switch($step.Action){
    '日付条件If' {$null=Read-DateCondition $step.Value;$stack.Add([pscustomobject]@{ElseSeen=$false})}
    '曜日条件If' {$null=Read-WeekdayCondition $step.Value;$stack.Add([pscustomobject]@{ElseSeen=$false})}
+   '画像条件If' {$image=Read-ImageTarget $step.Target;$image.Bitmap.Dispose();$stack.Add([pscustomobject]@{ElseSeen=$false})}
+   'メール本文条件If' {$null=Read-MailQuery $step.Target;if([string]::IsNullOrEmpty($step.Value)){throw 'メール本文で探す文字を指定してください。'};$stack.Add([pscustomobject]@{ElseSeen=$false})}
    'Else' {
     if($stack.Count -eq 0 -or $stack[$stack.Count-1].ElseSeen){throw 'Elseの位置が正しくありません。対応するIfを含めてください。'}
     $stack[$stack.Count-1].ElseSeen=$true
@@ -50,8 +52,21 @@ function Assert-ScenarioFlow($steps) {
 }
 function Invoke-DateFlow($step,$stack,[bool]$active,[datetime]$day) {
  switch($step.Action){
-  {$_ -in @('日付条件If','曜日条件If')} {
-   $result=if($step.Action -eq '曜日条件If'){Test-WeekdayCondition $step.Value $day}else{Test-DateCondition $step.Value $day}
+  {$_ -in @('日付条件If','曜日条件If','画像条件If','メール本文条件If')} {
+   $result=$false
+   if($active){
+    $result=switch($step.Action){
+     '曜日条件If' {Test-WeekdayCondition $step.Value $day}
+     '日付条件If' {Test-DateCondition $step.Value $day}
+     '画像条件If' {Test-RpaImagePresent $step}
+     'メール本文条件If' {
+      $mail=Find-RpaMail (Read-MailQuery $step.Target) $day
+      $needle=Expand-RpaVariables $step.Value
+      if([string]::IsNullOrEmpty($needle)){throw 'メール本文で探す文字が空です。'}
+      $null -ne $mail -and $mail.Body.IndexOf($needle,[StringComparison]::OrdinalIgnoreCase) -ge 0
+     }
+    }
+   }
    $stack.Add([pscustomobject]@{ParentActive=$active;ConditionResult=$result;ElseSeen=$false})
    Write-Log "$($step.Action) $($step.Value): $result"
    return ($active -and $result)

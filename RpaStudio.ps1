@@ -11,6 +11,7 @@ Add-Type -AssemblyName System.Security
 . (Join-Path $PSScriptRoot 'ImageAutomation.ps1')
 . (Join-Path $PSScriptRoot 'MailAutomation.ps1')
 . (Join-Path $PSScriptRoot 'FlowAutomation.ps1')
+. (Join-Path $PSScriptRoot 'FileAutomation.ps1')
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -94,6 +95,9 @@ $actions = @('待機','マウス移動','左クリック','ダブルクリック
 $actionColumn = New-Object Windows.Forms.DataGridViewComboBoxColumn
 $actions += @('メール作成','Outlookをアクティブ化')
 $actions += @('日付条件If','曜日条件If','Else','EndIf')
+$fileActions=@('フォルダ作成','フォルダコピー','フォルダ削除','ファイル作成','ファイルコピー','ファイル削除')
+$flowActions=@('日付条件If','曜日条件If','画像条件If','メール本文条件If','Else','EndIf')
+$actions += @('画像条件If','メール本文条件If','Outlook受信','メール本文コピー')+$fileActions
 $actionColumn.Name = 'Action'; $actionColumn.HeaderText = '操作'
 $actionColumn.Items.AddRange([object[]]$actions); $actionColumn.FillWeight = 32
 [void]$grid.Columns.Add($actionColumn)
@@ -128,7 +132,7 @@ $grid.Add_RowPostPaint({
  [Windows.Forms.TextRenderer]::DrawText($e.Graphics,[string]($e.RowIndex+1),$sender.Font,$bounds,$color,([Windows.Forms.TextFormatFlags]::Right -bor [Windows.Forms.TextFormatFlags]::VerticalCenter))
 })
 $grid.Add_CellFormatting({param($sender,$e)
- if($e.RowIndex -ge 0 -and $grid.Columns[$e.ColumnIndex].Name -eq 'Target' -and $grid.Rows[$e.RowIndex].Cells['Action'].Value -in @('画像クリック','画像ダブルクリック','画像待機')){
+ if($e.RowIndex -ge 0 -and $grid.Columns[$e.ColumnIndex].Name -eq 'Target' -and $grid.Rows[$e.RowIndex].Cells['Action'].Value -in @('画像クリック','画像ダブルクリック','画像待機','画像条件If')){
   try{
    $target=[string]$e.Value|ConvertFrom-Json -ErrorAction Stop
    if($target.Kind -eq 'Image'){$e.Value="画像 $($target.Width)×$($target.Height)px / 横 $([int]$target.OffsetX) / 縦 $([int]$target.OffsetY)";$e.FormattingApplied=$true}
@@ -240,6 +244,13 @@ function Check-Steps($steps, [switch]$DecryptSecrets) {
  foreach ($s in $steps) {
   if ($s.Action -notin $actions) { throw "未対応の操作: $($s.Action)" }
   if($s.Action -eq 'メール作成'){$null=Read-MailTarget $s.Target}
+  if($s.Action -in @('メール本文コピー','メール本文条件If')){$null=Read-MailQuery $s.Target}
+  if($s.Action -eq 'Outlook受信' -and [string]::IsNullOrWhiteSpace($s.Value)){throw 'Outlook受信の値には受信専用グループ名を入力してください。'}
+  if($s.Action -in $fileActions){
+   $fileTarget=Read-FileTarget $s.Target
+   $null=Resolve-RpaFilePath $s.Value -ValidateTemplate
+   if($s.Action -in @('フォルダコピー','ファイルコピー')){$null=Resolve-RpaFilePath $fileTarget.Destination -ValidateTemplate}
+  }
   if($s.Action -in @('画像クリック','画像ダブルクリック','画像待機')){
    $imageTarget=Read-ImageTarget $s.Target
    $imageTarget.Bitmap.Dispose()
@@ -355,7 +366,7 @@ function Export-ScenarioFile($destination, $steps) {
   $source=[IO.File]::ReadAllText($script:RuntimeSourcePath)
  }else{
   $source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'RpaStudio.ps1'))
-  foreach($moduleName in @('ElementAutomation.ps1','WebAutomation.ps1','ExcelAutomation.ps1','DateAutomation.ps1','WindowAutomation.ps1','ImageAutomation.ps1','MailAutomation.ps1','FlowAutomation.ps1')){
+  foreach($moduleName in @('ElementAutomation.ps1','WebAutomation.ps1','ExcelAutomation.ps1','DateAutomation.ps1','WindowAutomation.ps1','ImageAutomation.ps1','MailAutomation.ps1','FlowAutomation.ps1','FileAutomation.ps1')){
    $module=[IO.File]::ReadAllText((Join-Path $PSScriptRoot $moduleName))
    $source=$source.Replace((". (Join-Path `$PSScriptRoot '"+$moduleName+"')"),$module)
   }
@@ -513,8 +524,8 @@ $imagePick=New-Button '画像取得' {
   $target=Capture-ImageTarget
   if($target){
    $row.Cells['Target'].Value=$target|ConvertTo-Json -Compress
-   if($row.Cells['Action'].Value -notin @('画像クリック','画像ダブルクリック','画像待機')){$row.Cells['Action'].Value='画像クリック';$row.Cells['Value'].Value=''}
-   Write-Log "見本画像を保存しました（$($target.Width)×$($target.Height)px）。実行時は画像の中心をクリックします。"
+   if($row.Cells['Action'].Value -notin @('画像クリック','画像ダブルクリック','画像待機','画像条件If')){$row.Cells['Action'].Value='画像クリック';$row.Cells['Value'].Value=''}
+   Write-Log "見本画像を保存しました（$($target.Width)×$($target.Height)px）。画像条件Ifでは画像の有無を判定します。"
   }
  }catch{Write-Log "画像取得停止: $($_.Exception.Message)"}
  finally{$toolbar.Enabled=$true;$form.WindowState=$previousState}
@@ -524,7 +535,7 @@ $imageSetup=New-Button '画像設定' {
  [void]$grid.EndEdit();$row=$grid.SelectedRows[0]
  $decoded=$null;$dialog=$null;$preview=$null
  try{
-  if($row.Cells['Action'].Value -notin @('画像クリック','画像ダブルクリック','画像待機')){throw '画像操作の行を選択してください。'}
+  if($row.Cells['Action'].Value -notin @('画像クリック','画像ダブルクリック','画像待機','画像条件If')){throw '画像操作の行を選択してください。'}
   $json=[string]$row.Cells['Target'].Value
   $decoded=Read-ImageTarget $json;$target=$json|ConvertFrom-Json
   $dialog=New-Object Windows.Forms.Form
@@ -747,11 +758,101 @@ $excelSetup = New-Button 'Excel操作設定' {
   }
  }finally{$dialog.Dispose()}
 }
+function Show-RpaOperationDialog([string]$title,$fields,[scriptblock]$validate) {
+ $dialog=New-Object Windows.Forms.Form
+ $dialog.Text=$title;$dialog.Width=690;$dialog.StartPosition='CenterParent'
+ $dialog.FormBorderStyle='FixedDialog';$dialog.MaximizeBox=$false;$dialog.MinimizeBox=$false
+ $controls=@{};$y=12
+ foreach($field in $fields){
+  $label=New-Object Windows.Forms.Label;$label.Text=$field.Label;$label.SetBounds(12,$y,645,23);$dialog.Controls.Add($label);$y+=24
+  if($field.Choices){
+   $control=New-Object Windows.Forms.ComboBox;$control.DropDownStyle='DropDownList'
+   $control.Items.AddRange([object[]]$field.Choices);$control.SelectedItem=[string]$field.Value
+   if($control.SelectedIndex -lt 0){$control.SelectedIndex=0}
+  }else{$control=New-Object Windows.Forms.TextBox;$control.Text=[string]$field.Value}
+  $height=26
+  if($field.Multiline){$height=80;$control.Multiline=$true;$control.ScrollBars='Vertical'}
+  $control.Name=$field.Name
+  $control.SetBounds(12,$y,645,$height);$dialog.Controls.Add($control);$controls[$field.Name]=$control;$y+=$height+9
+ }
+ $ok=New-Object Windows.Forms.Button;$ok.Text='設定';$ok.SetBounds(470,$y,85,30)
+ $cancel=New-Object Windows.Forms.Button;$cancel.Text='キャンセル';$cancel.SetBounds(565,$y,92,30);$cancel.DialogResult='Cancel'
+ $dialog.Controls.Add($ok);$dialog.Controls.Add($cancel);$dialog.AcceptButton=$ok;$dialog.CancelButton=$cancel
+ $dialog.ClientSize=New-Object Drawing.Size(674,($y+43))
+ $ok.Add_Click({
+  $values=@{};foreach($key in $controls.Keys){$values[$key]=$controls[$key].Text}
+  try{& $validate $values;$dialog.Tag=$values;$dialog.DialogResult='OK'}
+  catch{[void][Windows.Forms.MessageBox]::Show($dialog,$_.Exception.Message,'設定エラー')}
+ })
+ try{if($dialog.ShowDialog($form) -eq 'OK'){return $dialog.Tag}}finally{$dialog.Dispose()}
+}
+$imageCondition=New-Button '画像条件If設定' {
+ if($grid.SelectedRows.Count -ne 1){Write-Log '画像条件を設定する行を1行選択してください。';return}
+ $row=$grid.SelectedRows[0]
+ try{
+  $image=Read-ImageTarget ([string]$row.Cells['Target'].Value);$image.Bitmap.Dispose()
+  $row.Cells['Action'].Value='画像条件If'
+  Write-Log '見本画像があればIf内を実行します。処理の後にEndIfを追加してください。'
+ }catch{Write-Log '先に「画像取得」で犬ボタンなどの見本画像を取得してください。'}
+}
+$receiveSetup=New-Button 'Outlook受信設定' {
+ if($grid.SelectedRows.Count -ne 1){Write-Log '設定する行を1行選択してください。';return}
+ $row=$grid.SelectedRows[0]
+ $fields=@([pscustomobject]@{Name='Group';Label='Outlookで作成した受信専用グループ名（送信を無効に設定してください）';Value=if($row.Cells['Action'].Value -eq 'Outlook受信'){$row.Cells['Value'].Value}else{'受信専用'}})
+ $values=Show-RpaOperationDialog 'Outlook受信設定（同期開始後の待機は待機行で設定）' $fields {param($v) if([string]::IsNullOrWhiteSpace($v.Group)){throw 'グループ名を入力してください。'}}
+ if($values){$row.Cells['Action'].Value='Outlook受信';$row.Cells['Value'].Value=$values.Group;$row.Cells['Target'].Value=''}
+}
+$mailQuerySetup=New-Button 'メール検索設定' {
+ if($grid.SelectedRows.Count -ne 1){Write-Log '設定する行を1行選択してください。';return}
+ [void]$grid.EndEdit();$row=$grid.SelectedRows[0]
+ $old=[pscustomobject]@{Subject='注文';Match='Contains';Folder='Inbox';DateField='SentOn';OffsetDays='0';VariableName='メール本文';Subfolder=''}
+ try{if($row.Cells['Action'].Value -in @('メール本文コピー','メール本文条件If')){$old=Read-MailQuery $row.Cells['Target'].Value}}catch{}
+ $fields=@(
+  [pscustomobject]@{Name='Action';Label='操作';Choices=@('メール本文コピー','メール本文条件If');Value=[string]$row.Cells['Action'].Value},
+  [pscustomobject]@{Name='Subject';Label='件名（{日付}・{変数:名前}も使用可）';Value=$old.Subject},
+  [pscustomobject]@{Name='Match';Label='件名の照合 Contains＝部分一致／Exact＝完全一致';Choices=@('Contains','Exact');Value=$old.Match},
+  [pscustomobject]@{Name='Folder';Label='検索フォルダ Inbox＝受信トレイ／SentItems＝送信済み（既定アカウント）';Choices=@('Inbox','SentItems');Value=$old.Folder},
+  [pscustomobject]@{Name='Subfolder';Label='サブフォルダ（任意、階層は \ で区切る）';Value=$old.Subfolder},
+  [pscustomobject]@{Name='DateField';Label='日付条件 SentOn＝送信日／ReceivedTime＝受信日（日本時間）';Choices=@('SentOn','ReceivedTime');Value=$old.DateField},
+  [pscustomobject]@{Name='OffsetDays';Label='実行日からの日数 0＝本日、-1＝昨日、1＝明日';Value=$old.OffsetDays},
+  [pscustomobject]@{Name='VariableName';Label='本文コピー時の保存変数名（任意、例：メール本文）';Value=$old.VariableName},
+  [pscustomobject]@{Name='Needle';Label='本文条件Ifで探す文字（コピー操作では使用しません）';Value=if($row.Cells['Action'].Value -eq 'メール本文条件If'){$row.Cells['Value'].Value}else{''}}
+ )
+ $values=Show-RpaOperationDialog 'メール検索設定（複数一致は指定日付の最新1通）' $fields {
+  param($v)
+  $v.Kind='MailQuery';$null=Read-MailQuery ($v|ConvertTo-Json -Compress)
+  if($v.Action -eq 'メール本文条件If' -and [string]::IsNullOrEmpty($v.Needle)){throw '本文で探す文字を入力してください。'}
+ }
+ if($values){
+  $row.Cells['Action'].Value=$values.Action;$row.Cells['Value'].Value=$values.Needle
+  $row.Cells['Target'].Value=$values|ConvertTo-Json -Compress
+ }
+}
+$fileSetup=New-Button 'ファイル・フォルダ設定' {
+ if($grid.SelectedRows.Count -ne 1){Write-Log '設定する行を1行選択してください。';return}
+ [void]$grid.EndEdit();$row=$grid.SelectedRows[0];$old=$null
+ try{$old=Read-FileTarget $row.Cells['Target'].Value}catch{}
+ $fields=@(
+  [pscustomobject]@{Name='Action';Label='操作（削除は完全削除、コピー先が存在する場合はエラー）';Choices=$fileActions;Value=[string]$row.Cells['Action'].Value},
+  [pscustomobject]@{Name='Path';Label='対象の絶対パス（例：\\A7\共通\新規フォルダ または \\A7\共通\hello.txt）';Value=if($row.Cells['Action'].Value -in $fileActions){$row.Cells['Value'].Value}else{''}},
+  [pscustomobject]@{Name='Destination';Label='コピー先の絶対パス（新しいフォルダ名・ファイル名まで指定）';Value=$old.Destination},
+  [pscustomobject]@{Name='Content';Label='ファイル作成時の本文 UTF-8（{日付}・{変数:名前}も使用可）';Value=$old.Content;Multiline=$true}
+ )
+ $values=Show-RpaOperationDialog 'ファイル・フォルダ設定' $fields {
+  param($v)
+  $null=Resolve-RpaFilePath $v.Path -ValidateTemplate
+  if($v.Action -in @('フォルダコピー','ファイルコピー')){$null=Resolve-RpaFilePath $v.Destination -ValidateTemplate}
+ }
+ if($values){
+  $row.Cells['Action'].Value=$values.Action;$row.Cells['Value'].Value=$values.Path
+  $row.Cells['Target'].Value=@{Kind='FileSystem';Destination=$values.Destination;Content=$values.Content}|ConvertTo-Json -Compress
+ }
+}
 $mailSetup=New-Button 'メール作成設定' {
  if($grid.SelectedRows.Count -ne 1){Write-Log 'メール作成を設定する行を1行選択してください。';return}
  [void]$grid.EndEdit();$row=$grid.SelectedRows[0]
  $dialog=New-Object Windows.Forms.Form
- $dialog.Text='メール作成設定（Outlook下書き）';$dialog.ClientSize=New-Object Drawing.Size(640,500)
+ $dialog.Text='メール作成設定（Outlook）';$dialog.ClientSize=New-Object Drawing.Size(640,545)
  $dialog.StartPosition='CenterParent';$dialog.FormBorderStyle='FixedDialog';$dialog.MaximizeBox=$false
  $fields=@{}
  foreach($spec in @(@('To','宛先（任意・複数はセミコロン区切り）',12,26),@('Subject','件名（例：{変数:部署名}の日報 {日付}）',67,26),@('Body','本文（自由入力・{変数:部署名} なども使用可）',122,145),@('Attachments','添付パス（1行に1ファイル、{年月}・{日付} 可）',296,86))){
@@ -763,6 +864,12 @@ $mailSetup=New-Button 'メール作成設定' {
  $activateMail=New-Object Windows.Forms.CheckBox
  $activateMail.Text='作成後にメールを表示してアクティブにする'
  $activateMail.Checked=$true;$activateMail.SetBounds(155,425,465,30);$dialog.Controls.Add($activateMail)
+ $deliveryLabel=New-Object Windows.Forms.Label
+ $deliveryLabel.Text='実行時の処理';$deliveryLabel.SetBounds(12,465,135,25);$dialog.Controls.Add($deliveryLabel)
+ $deliveryBox=New-Object Windows.Forms.ComboBox
+ $deliveryBox.Name='DeliveryMode';$deliveryBox.DropDownStyle='DropDownList';$deliveryBox.SetBounds(155,461,465,28)
+ $deliveryBox.Items.AddRange([object[]]@('下書き保存','送信（実行時に宛先へ送信）'));$deliveryBox.SelectedIndex=0;$dialog.Controls.Add($deliveryBox)
+ $deliveryBox.Add_SelectedIndexChanged({$activateMail.Enabled=$deliveryBox.SelectedIndex -eq 0})
  $fields.Body.Text='{noncoverpage}'
  if($row.Cells['Action'].Value -eq 'メール作成'){
   $fields.Body.Text=[string]$row.Cells['Value'].Value
@@ -771,6 +878,7 @@ $mailSetup=New-Button 'メール作成設定' {
    $fields.To.Text=[string]$old.To;$fields.Subject.Text=[string]$old.Subject
    $fields.Attachments.Lines=[string[]]@($old.Attachments)
    $activateMail.Checked=Get-MailActivation $old
+   if((Get-MailDeliveryMode $old) -eq 'Send'){$deliveryBox.SelectedIndex=1}
   }catch{}
  }
  $browse=New-Object Windows.Forms.Button;$browse.Text='添付を選択';$browse.SetBounds(12,425,125,30)
@@ -780,11 +888,11 @@ $mailSetup=New-Button 'メール作成設定' {
    $fields.Attachments.Lines=[string[]]@(@($fields.Attachments.Lines|Where-Object{$_})+@($picker.FileNames))
   }}finally{$picker.Dispose()}
  })
- $ok=New-Object Windows.Forms.Button;$ok.Text='設定';$ok.SetBounds(440,458,85,30)
- $cancel=New-Object Windows.Forms.Button;$cancel.Text='キャンセル';$cancel.SetBounds(535,458,87,30);$cancel.DialogResult='Cancel'
+ $ok=New-Object Windows.Forms.Button;$ok.Text='設定';$ok.SetBounds(440,502,85,30)
+ $cancel=New-Object Windows.Forms.Button;$cancel.Text='キャンセル';$cancel.SetBounds(535,502,87,30);$cancel.DialogResult='Cancel'
  $dialog.Controls.Add($browse);$dialog.Controls.Add($ok);$dialog.Controls.Add($cancel);$dialog.CancelButton=$cancel
  $ok.Add_Click({
-  $json=@{Kind='Mail';To=$fields.To.Text;Subject=$fields.Subject.Text;ActivateAfterCreate=$activateMail.Checked;Attachments=@($fields.Attachments.Lines|ForEach-Object{$_.Trim()}|Where-Object{$_})}|ConvertTo-Json -Compress
+  $json=@{Kind='Mail';To=$fields.To.Text;Subject=$fields.Subject.Text;DeliveryMode=if($deliveryBox.SelectedIndex -eq 1){'Send'}else{'Draft'};ActivateAfterCreate=$activateMail.Checked;Attachments=@($fields.Attachments.Lines|ForEach-Object{$_.Trim()}|Where-Object{$_})}|ConvertTo-Json -Compress
   try{$null=Read-MailTarget $json}catch{[void][Windows.Forms.MessageBox]::Show($dialog,$_.Exception.Message,'入力エラー');return}
   $row.Cells['Action'].Value='メール作成';$row.Cells['Value'].Value=$fields.Body.Text;$row.Cells['Target'].Value=$json
   $dialog.DialogResult='OK'
@@ -952,7 +1060,8 @@ function Invoke-Scenario([switch]$SelectedOnly) {
   foreach ($s in $steps) {
    Wait-Rpa 0
    $activeStep=$s; $index++
-   if($s.Action -in @('日付条件If','曜日条件If','Else','EndIf')){
+   if($s.Action -in $flowActions){
+    Set-StepState $s.RowNumber '実行中'
     $flowActive=Invoke-DateFlow $s $flowStack $flowActive $script:ScenarioDateBase
     Set-StepState $s.RowNumber '完了';$activeStep=$null
     continue
@@ -968,6 +1077,9 @@ function Invoke-Scenario([switch]$SelectedOnly) {
    Write-Log "行 $($s.RowNumber) ($index / $($steps.Count)) : $($s.Action)"
    switch ($s.Action) {
     'メール作成' {Invoke-MailDraft $s}
+    'Outlook受信' {Invoke-OutlookReceive $s}
+    'メール本文コピー' {Invoke-MailBodyCopy $s}
+    {$_ -in $fileActions} {Invoke-FileStep $s}
     'Outlookをアクティブ化' {Invoke-OutlookActivation}
     { $_ -in @('画像クリック','画像ダブルクリック','画像待機') } {Invoke-ImageStep $s}
     'ウィンドウをアクティブ化' {Invoke-WindowActivation $s}

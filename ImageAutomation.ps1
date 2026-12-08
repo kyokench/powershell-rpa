@@ -141,6 +141,15 @@ function Find-RpaImage($screen,$target,[int]$tolerance) {
   throw
  }finally{$cancel.Dispose()}
 }
+function Test-RpaImagePresent($step) {
+ $target=Read-ImageTarget $step.Target
+ try{
+  Wait-Rpa 0
+  $screen=Get-RpaScreenshot
+  try{$matches=@(Find-RpaImage $screen $target.Bitmap $target.Tolerance)}finally{$screen.Dispose()}
+  return $matches.Count -gt 0
+ }finally{$target.Bitmap.Dispose()}
+}
 function Invoke-ImageStep($step) {
  $target=Read-ImageTarget $step.Target
  try{

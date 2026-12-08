@@ -34,7 +34,7 @@ function Expand-RpaVariables([string]$text,[switch]$ValidateTemplate) {
   $name=$match.Groups[1].Value
   Assert-RpaVariableName $name
   if($ValidateTemplate){return '変数値'}
-  if($null -eq $script:RpaVariables -or -not $script:RpaVariables.ContainsKey($name)){throw "変数「$name」が未設定です。先にExcelセル値を変数に保存してください。"}
+  if($null -eq $script:RpaVariables -or -not $script:RpaVariables.ContainsKey($name)){throw "変数「$name」が未設定です。先に変数を設定する操作を実行してください。"}
   return [string]$script:RpaVariables[$name]
  })
 }
