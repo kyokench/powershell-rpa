@@ -38,6 +38,23 @@ function Expand-RpaVariables([string]$text,[switch]$ValidateTemplate) {
   return [string]$script:RpaVariables[$name]
  })
 }
+function Read-VariableTarget([string]$json) {
+ $settings=$json|ConvertFrom-Json -ErrorAction Stop
+ if($settings.Kind -ne 'Variable' -or $settings.Source -notin @('Literal','Clipboard')){throw '「変数設定」で値の取得元を設定してください。'}
+ Assert-RpaVariableName ([string]$settings.VariableName)
+ return $settings
+}
+function Invoke-VariableSet($step) {
+ $settings=Read-VariableTarget $step.Target
+ if($settings.Source -eq 'Clipboard'){
+  if(-not [Windows.Forms.Clipboard]::ContainsText()){throw 'クリップボードにテキストがありません。'}
+  $value=[Windows.Forms.Clipboard]::GetText()
+ }else{
+  $value=Expand-RpaVariables (Expand-RpaDateTokens ([string]$step.Value) $script:ScenarioDateBase)
+ }
+ $script:RpaVariables[[string]$settings.VariableName]=[string]$value
+ Write-Log ('変数「'+$settings.VariableName+'」に値を設定しました。')
+}
 function Get-DateInputText($step, [datetime]$Today=(Get-RpaToday), [switch]$ValidateTemplate) {
  if([string]::IsNullOrWhiteSpace($step.Value) -or $step.Value.Length -gt 100){throw '日付の書式を指定してください（100文字以内）。'}
  $options=if($step.DateOptions){$step.DateOptions|ConvertFrom-Json -ErrorAction Stop}else{[pscustomobject]@{Basis='Today';OffsetDays=0}}

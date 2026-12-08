@@ -96,8 +96,9 @@ $actionColumn = New-Object Windows.Forms.DataGridViewComboBoxColumn
 $actions += @('メール作成','Outlookをアクティブ化')
 $actions += @('日付条件If','曜日条件If','Else','EndIf')
 $fileActions=@('フォルダ作成','フォルダコピー','フォルダ削除','ファイル作成','ファイルコピー','ファイル削除')
-$flowActions=@('日付条件If','曜日条件If','画像条件If','メール本文条件If','Else','EndIf')
+$flowActions=@('日付条件If','曜日条件If','画像条件If','メール本文条件If','変数条件If','Else','EndIf')
 $actions += @('画像条件If','メール本文条件If','Outlook受信','メール本文コピー')+$fileActions
+$actions += @('変数設定','変数条件If')
 $actionColumn.Name = 'Action'; $actionColumn.HeaderText = '操作'
 $actionColumn.Items.AddRange([object[]]$actions); $actionColumn.FillWeight = 32
 [void]$grid.Columns.Add($actionColumn)
@@ -244,6 +245,7 @@ function Check-Steps($steps, [switch]$DecryptSecrets) {
  foreach ($s in $steps) {
   if ($s.Action -notin $actions) { throw "未対応の操作: $($s.Action)" }
   if($s.Action -eq 'メール作成'){$null=Read-MailTarget $s.Target}
+  if($s.Action -eq '変数設定'){$null=Read-VariableTarget $s.Target}
   if($s.Action -in @('メール本文コピー','メール本文条件If')){$null=Read-MailQuery $s.Target}
   if($s.Action -eq 'Outlook受信' -and [string]::IsNullOrWhiteSpace($s.Value)){throw 'Outlook受信の値には受信専用グループ名を入力してください。'}
   if($s.Action -in $fileActions){
@@ -804,6 +806,51 @@ function Show-RpaOperationDialog([string]$title,$fields,[scriptblock]$validate) 
  })
  try{if($dialog.ShowDialog($form) -eq 'OK'){return $dialog.Tag}}finally{$dialog.Dispose()}
 }
+$variableSetup=New-Button '変数設定' {
+ if($grid.SelectedRows.Count -ne 1){Write-Log '変数を設定する行を1行選択してください。';return}
+ [void]$grid.EndEdit();$row=$grid.SelectedRows[0]
+ $old=[pscustomobject]@{VariableName='値';Source='Literal'}
+ try{if($row.Cells['Action'].Value -eq '変数設定'){$old=Read-VariableTarget $row.Cells['Target'].Value}}catch{}
+ $fields=@(
+  [pscustomobject]@{Name='VariableName';Label='変数名（例：数量 → {変数:数量} で使用）';Value=$old.VariableName},
+  [pscustomobject]@{Name='Source';Label='値の取得元';Choices=@('直接入力','クリップボード');Value=if($old.Source -eq 'Clipboard'){'クリップボード'}else{'直接入力'}},
+  [pscustomobject]@{Name='Value';Label='直接入力の値（空欄・{日付}・{変数:別の名前}も使用可。クリップボード選択時は使用しません）';Value=if($row.Cells['Action'].Value -eq '変数設定'){$row.Cells['Value'].Value}else{''};Multiline=$true}
+ )
+ $values=Show-RpaOperationDialog '変数設定' $fields {
+  param($v)
+  $v.Kind='Variable';$v.Source=if($v.Source -eq 'クリップボード'){'Clipboard'}else{'Literal'}
+  $null=Read-VariableTarget ($v|ConvertTo-Json -Compress)
+ }
+ if($values){
+  $row.Cells['Action'].Value='変数設定';$row.Cells['Value'].Value=$values.Value
+  $row.Cells['Target'].Value=@{Kind='Variable';VariableName=$values.VariableName;Source=$values.Source}|ConvertTo-Json -Compress
+ }
+}
+$variableConditionSetup=New-Button '変数条件If設定' {
+ if($grid.SelectedRows.Count -ne 1){Write-Log '変数条件を設定する行を1行選択してください。';return}
+ [void]$grid.EndEdit();$row=$grid.SelectedRows[0]
+ $old=[pscustomobject]@{VariableName='値';ComparisonType='String';Operator='='}
+ try{if($row.Cells['Action'].Value -eq '変数条件If'){$old=Read-VariableCondition $row.Cells['Target'].Value}}catch{}
+ $operators=@('= 等しい','!= 等しくない','>= 以上','<= 以下','> より大きい','< 未満')
+ $operatorLabel=@($operators|Where-Object{($_ -split ' ')[0] -eq $old.Operator})[0]
+ $fields=@(
+  [pscustomobject]@{Name='VariableName';Label='比較する変数名（先に値を設定してください）';Value=$old.VariableName},
+  [pscustomobject]@{Name='ComparisonType';Label='比較方法（文字列は大文字・小文字を区別、数値は整数・小数）';Choices=@('文字列','数値');Value=if($old.ComparisonType -eq 'Number'){'数値'}else{'文字列'}},
+  [pscustomobject]@{Name='Operator';Label='条件（以上・以下・より大きい・未満は数値比較）';Choices=$operators;Value=$operatorLabel},
+  [pscustomobject]@{Name='Value';Label='比較する値（例：100、完了、{変数:基準値}）';Value=if($row.Cells['Action'].Value -eq '変数条件If'){$row.Cells['Value'].Value}else{''}}
+ )
+ $values=Show-RpaOperationDialog '変数条件If設定' $fields {
+  param($v)
+  $v.Kind='VariableCondition';$v.ComparisonType=if($v.ComparisonType -eq '数値'){'Number'}else{'String'}
+  $v.Operator=($v.Operator -split ' ')[0]
+  $null=Read-VariableCondition ($v|ConvertTo-Json -Compress)
+ }
+ if($values){
+  $row.Cells['Action'].Value='変数条件If';$row.Cells['Value'].Value=$values.Value
+  $row.Cells['Target'].Value=@{Kind='VariableCondition';VariableName=$values.VariableName;ComparisonType=$values.ComparisonType;Operator=$values.Operator}|ConvertTo-Json -Compress
+  Write-Log '条件に合う処理の後へEndIfを追加してください。条件に合わない場合はElseを使えます。'
+ }
+}
 $imageCondition=New-Button '画像条件If設定' {
  if($grid.SelectedRows.Count -ne 1){Write-Log '画像条件を設定する行を1行選択してください。';return}
  $row=$grid.SelectedRows[0]
@@ -1095,6 +1142,7 @@ function Invoke-Scenario([switch]$SelectedOnly) {
    Write-Log "行 $($s.RowNumber) ($index / $($steps.Count)) : $($s.Action)"
    switch ($s.Action) {
     'メール作成' {Invoke-MailDraft $s}
+    '変数設定' {Invoke-VariableSet $s}
     'Outlook受信' {Invoke-OutlookReceive $s}
     'メール本文コピー' {Invoke-MailBodyCopy $s}
     {$_ -in $fileActions} {Invoke-FileStep $s}
