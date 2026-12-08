@@ -834,7 +834,7 @@ $fileSetup=New-Button 'ファイル・フォルダ設定' {
  try{$old=Read-FileTarget $row.Cells['Target'].Value}catch{}
  $fields=@(
   [pscustomobject]@{Name='Action';Label='操作（削除は完全削除、コピー先が存在する場合はエラー）';Choices=$fileActions;Value=[string]$row.Cells['Action'].Value},
-  [pscustomobject]@{Name='Path';Label='対象の絶対パス（例：\\A7\共通\新規フォルダ または \\A7\共通\hello.txt）';Value=if($row.Cells['Action'].Value -in $fileActions){$row.Cells['Value'].Value}else{''}},
+  [pscustomobject]@{Name='Path';Label='対象の絶対パス（例：\\SERVER\共有フォルダ\新規フォルダ または \\SERVER\共有フォルダ\hello.txt）';Value=if($row.Cells['Action'].Value -in $fileActions){$row.Cells['Value'].Value}else{''}},
   [pscustomobject]@{Name='Destination';Label='コピー先の絶対パス（新しいフォルダ名・ファイル名まで指定）';Value=$old.Destination},
   [pscustomobject]@{Name='Content';Label='ファイル作成時の本文 UTF-8（{日付}・{変数:名前}も使用可）';Value=$old.Content;Multiline=$true}
  )
