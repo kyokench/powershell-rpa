@@ -240,6 +240,8 @@ Webの `input type="date"` は通常 `yyyy-MM-dd`、`type="month"` は `yyyy-MM`
 
 セル選択・印刷・PDF保存は、対象シート名が空欄なら選択中のシートを使います。印刷・PDF保存はシートの印刷範囲設定に従います。同名のPDFがある場合は上書き保存します。開かれているPDFなど、上書きできない場合はエラーで停止します。PDF出力には [Excelの固定形式エクスポート](https://learn.microsoft.com/ja-jp/office/vba/api/excel.worksheet.exportasfixedformat) を使います。
 |Excelブック保存|操作中のブックを上書き保存。値は不要|
+|Excelブックをアクティブ化|RPAで開いているブックを前面表示。最小化していれば復元。値は不要|
+|Excelシートをアクティブ化|値に指定したシートへ切り替え、Excelを前面表示。シート名には {年月}・{年月-1}・{変数:名前} も使用可能|
 |Excelブックを名前を付けて保存|RPAで操作中のブックを別名保存。「Excel操作設定」の値に保存先の絶対パスを指定|
 |Excelブックを閉じる|保存済みのブックを閉じる。値は不要|
 

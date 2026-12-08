@@ -12,6 +12,27 @@ function Assert-ExcelBook {
  if($null -eq $script:ExcelBook){throw '先に「Excelブックを開く」を実行してください。'}
  try{$null=$script:ExcelBook.Name}catch{throw 'Excelブックが閉じられています。「Excelブックを開く」から再実行してください。'}
 }
+function Activate-RpaExcelBook {
+ Assert-ExcelBook
+ $windows=$null;$window=$null
+ try{
+  $script:ExcelApp.Visible=$true
+  $windows=$script:ExcelBook.Windows;$window=$windows.Item(1)
+  $window.Visible=$true
+  if($script:ExcelApp.WindowState -eq -4140){$script:ExcelApp.WindowState=-4143}
+  if($window.WindowState -eq -4140){$window.WindowState=-4143}
+  $window.Activate()
+  $handle=[IntPtr]::new([long]$window.Hwnd)
+  $clock=[Diagnostics.Stopwatch]::StartNew()
+  do{
+   Wait-Rpa 0
+   [RpaWindows]::Activate($handle)
+   Wait-Rpa 100
+   if([RpaWindows]::GetForegroundWindow() -eq $handle){return}
+  }while($clock.ElapsedMilliseconds -lt 10000)
+  throw 'Excelを前面に表示できません（10秒）。ExcelのダイアログやWindowsの前面化制限を確認してください。'
+ }finally{Release-ExcelObject $window;Release-ExcelObject $windows}
+}
 function Save-ExcelBeforeClose {
  if(-not $script:ExcelBook.Saved){
   if($script:ExcelBook.ReadOnly){throw '未保存のブックは読み取り専用のため自動保存できません。'}
@@ -19,6 +40,13 @@ function Save-ExcelBeforeClose {
   if(-not $script:ExcelBook.Saved){throw 'Excelの自動保存が完了しませんでした。保存先やExcelのダイアログを確認してください。'}
   Write-Log 'Excelブックを自動保存しました。'
  }
+}
+function Resolve-ExcelSaveAsPath([string]$value,[datetime]$day,[switch]$ValidateTemplate) {
+ $path=Expand-RpaVariables (Expand-RpaDateTokens $value $day) -ValidateTemplate:$ValidateTemplate
+ if($path -notmatch '^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+\\[^\\/]+\\)' -or $path -match '[*?]'){throw '保存先はExcelファイル名を含めた絶対パスを指定してください。'}
+ $path=[IO.Path]::GetFullPath($path)
+ if([IO.Path]::GetExtension($path).ToLowerInvariant() -notin @('.xlsx','.xlsm','.xlsb','.xls')){throw '保存形式はxlsx、xlsm、xlsb、xlsを指定してください。'}
+ return $path
 }
 function Resolve-ExcelPdfName($target,[datetime]$day,[switch]$ValidateTemplate) {
  $template=if([string]::IsNullOrWhiteSpace([string]$target.FileName)){'{日付}.pdf'}else{[string]$target.FileName}
@@ -86,11 +114,14 @@ function Invoke-ExcelStep($step){
     throw 'Excelファイルを開けませんでした。Excelのインストール、ファイル形式、パスワード保護、使用中の状態を確認してください。'
    }finally{Release-ExcelObject $books}
   }
-  'Excelシート選択' {
+  'Excelブックをアクティブ化' {Activate-RpaExcelBook}
+  {$_ -in @('Excelシート選択','Excelシートをアクティブ化')} {
    Assert-ExcelBook
    $sheets=$null;$sheet=$null
    try{
-    $sheets=$script:ExcelBook.Worksheets;$sheet=$sheets.Item((Expand-RpaDateTokens $step.Value $day))
+    $sheetName=Expand-RpaVariables (Expand-RpaDateTokens $step.Value $day)
+    $sheets=$script:ExcelBook.Worksheets;$sheet=$sheets.Item($sheetName)
+    if($step.Action -eq 'Excelシートをアクティブ化'){Activate-RpaExcelBook}
     $sheet.Activate();$script:ExcelSheetName=[string]$sheet.Name
    }finally{Release-ExcelObject $sheet;Release-ExcelObject $sheets}
   }
@@ -149,6 +180,17 @@ function Invoke-ExcelStep($step){
      }
     }
    }finally{Release-ExcelObject $range;Release-ExcelObject $sheet;Release-ExcelObject $sheets}
+  }
+  'Excelブックを名前を付けて保存' {
+   Assert-ExcelBook
+   $path=Resolve-ExcelSaveAsPath $step.Value $day
+   if(-not [IO.Directory]::Exists([IO.Path]::GetDirectoryName($path))){throw '保存先のフォルダが見つかりません。先にフォルダを作成してください。'}
+   if(Test-Path -LiteralPath $path){throw '保存先が既に存在します。別のファイル名を指定してください。'}
+   $extension=[IO.Path]::GetExtension($path).ToLowerInvariant()
+   if($extension -eq '.xlsx' -and $script:ExcelBook.HasVBProject){throw 'マクロを含むブックはxlsmまたはxlsbなどのマクロ対応形式で保存してください。'}
+   $formats=@{'.xlsx'=51;'.xlsm'=52;'.xlsb'=50;'.xls'=56}
+   $script:ExcelBook.SaveAs($path,$formats[$extension])
+   Write-Log "Excelブックを名前を付けて保存しました: $path"
   }
   'Excelブック保存' {
    Assert-ExcelBook
