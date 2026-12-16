@@ -12,6 +12,7 @@ Add-Type -AssemblyName System.Security
 . (Join-Path $PSScriptRoot 'MailAutomation.ps1')
 . (Join-Path $PSScriptRoot 'FlowAutomation.ps1')
 . (Join-Path $PSScriptRoot 'FileAutomation.ps1')
+. (Join-Path $PSScriptRoot 'BrowserPrintAutomation.ps1')
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -95,10 +96,10 @@ $actions = @('待機','マウス移動','左クリック','ダブルクリック
 $actionColumn = New-Object Windows.Forms.DataGridViewComboBoxColumn
 $actions += @('メール作成','Outlookをアクティブ化')
 $actions += @('日付条件If','曜日条件If','Else','EndIf')
-$fileActions=@('フォルダ作成','フォルダコピー','フォルダ削除','ファイル作成','ファイルコピー','ファイル削除')
+$fileActions=@('フォルダを開く','フォルダ作成','フォルダコピー','フォルダ移動','フォルダ名変更','フォルダ削除','ファイル作成','ファイルコピー','ファイル移動','ファイル名変更','ファイル削除')
 $flowActions=@('日付条件If','曜日条件If','画像条件If','メール本文条件If','変数条件If','Else','EndIf')
 $actions += @('画像条件If','メール本文条件If','Outlook受信','メール本文コピー')+$fileActions
-$actions += @('変数設定','変数条件If')
+$actions += @('変数設定','変数条件If','変数計算','繰り返し開始','繰り返し終了','ブラウザ印刷')
 $actionColumn.Name = 'Action'; $actionColumn.HeaderText = '操作'
 $actionColumn.Items.AddRange([object[]]$actions); $actionColumn.FillWeight = 32
 [void]$grid.Columns.Add($actionColumn)
@@ -246,12 +247,15 @@ function Check-Steps($steps, [switch]$DecryptSecrets) {
   if ($s.Action -notin $actions) { throw "未対応の操作: $($s.Action)" }
   if($s.Action -eq 'メール作成'){$null=Read-MailTarget $s.Target}
   if($s.Action -eq '変数設定'){$null=Read-VariableTarget $s.Target}
+  if($s.Action -eq '変数計算'){$null=Read-VariableCalculation $s.Target}
+  if($s.Action -eq 'ブラウザ印刷'){$null=Read-BrowserPrintSettings $s.Target}
   if($s.Action -in @('メール本文コピー','メール本文条件If')){$null=Read-MailQuery $s.Target}
   if($s.Action -eq 'Outlook受信' -and [string]::IsNullOrWhiteSpace($s.Value)){throw 'Outlook受信の値には受信専用グループ名を入力してください。'}
   if($s.Action -in $fileActions){
    $fileTarget=Read-FileTarget $s.Target
-   $null=Resolve-RpaFilePath $s.Value -ValidateTemplate
-   if($s.Action -in @('フォルダコピー','ファイルコピー')){$null=Resolve-RpaFilePath $fileTarget.Destination -ValidateTemplate}
+   $null=Resolve-RpaFilePath $s.Value -ValidateTemplate -AllowRoot:($s.Action -eq 'フォルダを開く')
+   if($s.Action -in @('フォルダコピー','ファイルコピー','フォルダ移動','ファイル移動')){$null=Resolve-RpaFilePath $fileTarget.Destination -ValidateTemplate}
+   if($s.Action -in @('フォルダ名変更','ファイル名変更')){$null=Resolve-RpaNewName $fileTarget.NewName -ValidateTemplate}
   }
   if($s.Action -in @('画像クリック','画像ダブルクリック','画像待機')){
    $imageTarget=Read-ImageTarget $s.Target
@@ -268,7 +272,7 @@ function Check-Steps($steps, [switch]$DecryptSecrets) {
    if($s.Target){$dateTarget=$s.Target|ConvertFrom-Json -ErrorAction Stop}
   }
   if($s.Action -eq 'Excelブックを開く'){
-   if(-not [IO.Path]::IsPathRooted([string]$s.Value) -or [IO.Path]::GetExtension([string]$s.Value) -notin @('.xlsx','.xlsm','.xlsb','.xls')){throw 'ExcelブックにはExcelファイルの絶対パスを指定してください。'}
+   $null=Resolve-ExcelSaveAsPath $s.Value (Get-RpaToday) -ValidateTemplate
   }
   if($s.Action -eq 'Excelブックを名前を付けて保存'){$null=Resolve-ExcelSaveAsPath $s.Value (Get-RpaToday) -ValidateTemplate}
   if($s.Action -in @('Excelシート選択','Excelシートをアクティブ化') -and [string]::IsNullOrWhiteSpace($s.Value)){throw 'Excelのシート名を値に入力してください。'}
@@ -369,7 +373,7 @@ function Export-ScenarioFile($destination, $steps) {
   $source=[IO.File]::ReadAllText($script:RuntimeSourcePath)
  }else{
   $source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'RpaStudio.ps1'))
-  foreach($moduleName in @('ElementAutomation.ps1','WebAutomation.ps1','ExcelAutomation.ps1','DateAutomation.ps1','WindowAutomation.ps1','ImageAutomation.ps1','MailAutomation.ps1','FlowAutomation.ps1','FileAutomation.ps1')){
+  foreach($moduleName in @('ElementAutomation.ps1','WebAutomation.ps1','ExcelAutomation.ps1','DateAutomation.ps1','WindowAutomation.ps1','ImageAutomation.ps1','MailAutomation.ps1','FlowAutomation.ps1','FileAutomation.ps1','BrowserPrintAutomation.ps1')){
    $module=[IO.File]::ReadAllText((Join-Path $PSScriptRoot $moduleName))
    $source=$source.Replace((". (Join-Path `$PSScriptRoot '"+$moduleName+"')"),$module)
   }
@@ -626,7 +630,7 @@ $dateSetup = New-Button '日付入力設定' {
  $monthDayBox.Minimum=1;$monthDayBox.Maximum=31;$monthDayBox.SetBounds(12,93,250,26);$dialog.Controls.Add($monthDayBox)
  $offsetBox=New-Object Windows.Forms.NumericUpDown;$offsetBox.Minimum=-36500;$offsetBox.Maximum=36500;$offsetBox.SetBounds(12,148,250,26);$dialog.Controls.Add($offsetBox)
  $formatBox=New-Object Windows.Forms.ComboBox;$formatBox.DropDownStyle='DropDown';$formatBox.SetBounds(12,203,545,26)
- $formatBox.Items.AddRange([object[]]@('yyyy','yy','MM','M','dd','d','yyyy/MM/dd','yyyy/M/d','yyyy-MM-dd','yyyy.MM.dd','yyyyMMdd','yyyy/MM','yyyy-MM','yyyy.MM','MM/dd','M/d','MM.dd','M.d','MMdd','yyyy年M月d日','yyyy年MM月dd日','M月d日','MM月dd日','yyyy年','M月','MM月','d日','dd日','yyyy/MM/dd(ddd)'))
+ $formatBox.Items.AddRange([object[]]@('yyyy','yy','MM','M','dd','d','yyyy/MM/dd','yyyy/M/d','yyyy-MM-dd','yyyy.MM.dd','yyyyMMdd','yyyyMM','yyyy年MM月','yyyy/MM','yyyy-MM','yyyy.MM','MM/dd','M/d','MM.dd','M.d','MMdd','yyyy年M月d日','yyyy年MM月dd日','M月d日','MM月dd日','yyyy年','M月','MM月','d日','dd日','yyyy/MM/dd(ddd)'))
  $formatBox.Text='yyyy/MM/dd';$dialog.Controls.Add($formatBox)
  if($row.Cells['Action'].Value -eq '日付入力'){
   $formatBox.Text=[string]$row.Cells['Value'].Value
@@ -729,6 +733,7 @@ $excelSetup = New-Button 'Excel操作設定' {
   $isCell=$kind.SelectedItem -in $excelCellActions
   $valueLabel.Text=switch($kind.SelectedItem){
    'Excelセル値を変数に保存' {'変数名（例：部署名 → {変数:部署名} で使用）'}
+   'Excelブックを開く' {'Excelファイルの絶対パス（例：C:\作業\注文_{日付:yyyyMMdd:月-1}.xlsx）'}
    'Excelブックを名前を付けて保存' {'保存先の絶対パス（例：C:\作業\注文_{日付}.xlsx、変数も使用可）'}
    'Excelシートをアクティブ化' {'シート名（{年月}・{年月-1}・{変数:名前}も使用可）'}
    'Excelブックをアクティブ化' {'RPAで開いているブックを前面に表示します（値は不要）'}
@@ -805,6 +810,71 @@ function Show-RpaOperationDialog([string]$title,$fields,[scriptblock]$validate) 
   catch{[void][Windows.Forms.MessageBox]::Show($dialog,$_.Exception.Message,'設定エラー')}
  })
  try{if($dialog.ShowDialog($form) -eq 'OK'){return $dialog.Tag}}finally{$dialog.Dispose()}
+}
+$loopSetup=New-Button '繰り返し設定' {
+ if($grid.SelectedRows.Count -ne 1){Write-Log '繰り返し開始を設定する行を1行選択してください。';return}
+ [void]$grid.EndEdit();$row=$grid.SelectedRows[0]
+ $old=[pscustomobject]@{VariableName='回数'}
+ try{if($row.Cells['Action'].Value -eq '繰り返し開始'){$old=Read-LoopSettings ([pscustomobject]@{Target=$row.Cells['Target'].Value})}}catch{}
+ $fields=@(
+  [pscustomobject]@{Name='Count';Label='繰り返し回数（0～1000000、{変数:回数指定}も使用可）';Value=if($row.Cells['Action'].Value -eq '繰り返し開始'){$row.Cells['Value'].Value}else{'10'}},
+  [pscustomobject]@{Name='VariableName';Label='現在の回数を入れる変数名（1から開始、共通表記は {繰り返し回数}）';Value=$old.VariableName}
+ )
+ $values=Show-RpaOperationDialog '繰り返し設定' $fields {
+  param($v)
+  Assert-RpaVariableName $v.VariableName
+  if([string]::IsNullOrWhiteSpace($v.Count)){throw '回数を入力してください。'}
+  if($v.Count -notmatch '\{'){$null=Get-RpaLoopCount ([pscustomobject]@{Value=$v.Count}) (Get-RpaToday)}
+ }
+ if($values){
+  $row.Cells['Action'].Value='繰り返し開始';$row.Cells['Value'].Value=$values.Count
+  $row.Cells['Target'].Value=@{Kind='Loop';VariableName=$values.VariableName}|ConvertTo-Json -Compress
+  Write-Log '繰り返す処理の後へ「繰り返し終了」を追加してください。現在の回数は1から始まります。'
+ }
+}
+$calculationSetup=New-Button '変数計算設定' {
+ if($grid.SelectedRows.Count -ne 1){Write-Log '計算を設定する行を1行選択してください。';return}
+ [void]$grid.EndEdit();$row=$grid.SelectedRows[0]
+ $old=[pscustomobject]@{VariableName='a';Left='{変数:a}';Operator='+'}
+ try{if($row.Cells['Action'].Value -eq '変数計算'){$old=Read-VariableCalculation $row.Cells['Target'].Value}}catch{}
+ $fields=@(
+  [pscustomobject]@{Name='VariableName';Label='計算結果を保存する変数名';Value=$old.VariableName},
+  [pscustomobject]@{Name='Left';Label='左側の値（例：{変数:a} または 0）';Value=$old.Left},
+  [pscustomobject]@{Name='Operator';Label='計算方法（+ 加算、- 減算、* 乗算、/ 除算、% 余り）';Choices=@('+','-','*','/','%');Value=$old.Operator},
+  [pscustomobject]@{Name='Value';Label='右側の値（例：{繰り返し回数}、{変数:回数}、1）';Value=if($row.Cells['Action'].Value -eq '変数計算'){$row.Cells['Value'].Value}else{'{繰り返し回数}'}}
+ )
+ $values=Show-RpaOperationDialog '変数計算設定' $fields {
+  param($v)
+  $v.Kind='VariableCalculation';$null=Read-VariableCalculation ($v|ConvertTo-Json -Compress)
+  if([string]::IsNullOrWhiteSpace($v.Value)){throw '右側の値を入力してください。'}
+ }
+ if($values){
+  $row.Cells['Action'].Value='変数計算';$row.Cells['Value'].Value=$values.Value
+  $row.Cells['Target'].Value=@{Kind='VariableCalculation';VariableName=$values.VariableName;Left=$values.Left;Operator=$values.Operator}|ConvertTo-Json -Compress
+ }
+}
+$browserPrintSetup=New-Button 'ブラウザ印刷設定' {
+ if($grid.SelectedRows.Count -ne 1){Write-Log '印刷を設定する行を1行選択してください。';return}
+ [void]$grid.EndEdit();$row=$grid.SelectedRows[0]
+ $printers=@([Drawing.Printing.PrinterSettings]::InstalledPrinters|ForEach-Object{[string]$_})
+ $defaultPrinter=New-Object Drawing.Printing.PrinterSettings
+ $old=[pscustomobject]@{PrinterName=$defaultPrinter.PrinterName;Orientation='Portrait';PageUrl=''}
+ try{if($row.Cells['Action'].Value -eq 'ブラウザ印刷'){$old=Read-BrowserPrintSettings $row.Cells['Target'].Value}}catch{}
+ if($old.PrinterName -and $old.PrinterName -notin $printers){$printers+=([string]$old.PrinterName)}
+ $fields=@(
+  [pscustomobject]@{Name='PageUrl';Label='専用Edgeの対象タブURL（空欄はRPAで最後に操作したタブ）';Value=$old.PageUrl},
+  [pscustomobject]@{Name='PrinterName';Label='使用するプリンタ（用紙サイズはプリンタの既定設定）';Choices=$printers;Value=$old.PrinterName},
+  [pscustomobject]@{Name='Orientation';Label='用紙の向き';Choices=@('縦','横');Value=if($old.Orientation -eq 'Landscape'){'横'}else{'縦'}}
+ )
+ $values=Show-RpaOperationDialog 'ブラウザ印刷設定' $fields {
+  param($v)
+  $v.Kind='BrowserPrint';$v.Orientation=if($v.Orientation -eq '横'){'Landscape'}else{'Portrait'}
+  $null=Read-BrowserPrintSettings ($v|ConvertTo-Json -Compress)
+ }
+ if($values){
+  $row.Cells['Action'].Value='ブラウザ印刷';$row.Cells['Value'].Value=''
+  $row.Cells['Target'].Value=$values|ConvertTo-Json -Compress
+ }
 }
 $variableSetup=New-Button '変数設定' {
  if($grid.SelectedRows.Count -ne 1){Write-Log '変数を設定する行を1行選択してください。';return}
@@ -898,19 +968,21 @@ $fileSetup=New-Button 'ファイル・フォルダ設定' {
  [void]$grid.EndEdit();$row=$grid.SelectedRows[0];$old=$null
  try{$old=Read-FileTarget $row.Cells['Target'].Value}catch{}
  $fields=@(
-  [pscustomobject]@{Name='Action';Label='操作（削除は完全削除、コピー先が存在する場合はエラー）';Choices=$fileActions;Value=[string]$row.Cells['Action'].Value},
+  [pscustomobject]@{Name='Action';Label='操作（削除は完全削除、コピー・移動先の既存項目はエラー）';Choices=$fileActions;Value=[string]$row.Cells['Action'].Value},
   [pscustomobject]@{Name='Path';Label='対象の絶対パス（例：\\SERVER\共有フォルダ\新規フォルダ または \\SERVER\共有フォルダ\hello.txt）';Value=if($row.Cells['Action'].Value -in $fileActions){$row.Cells['Value'].Value}else{''}},
-  [pscustomobject]@{Name='Destination';Label='コピー先の絶対パス（新しいフォルダ名・ファイル名まで指定）';Value=$old.Destination},
+  [pscustomobject]@{Name='Destination';Label='コピー・移動先の絶対パス（フォルダ名・ファイル名まで指定）';Value=$old.Destination},
+  [pscustomobject]@{Name='NewName';Label='名前変更後の名前（拡張子を含む。例：注文_{日付:yyyyMMdd:月-1}.xlsx）';Value=$old.NewName},
   [pscustomobject]@{Name='Content';Label='ファイル作成時の本文 UTF-8（{日付}・{変数:名前}も使用可）';Value=$old.Content;Multiline=$true}
  )
  $values=Show-RpaOperationDialog 'ファイル・フォルダ設定' $fields {
   param($v)
-  $null=Resolve-RpaFilePath $v.Path -ValidateTemplate
-  if($v.Action -in @('フォルダコピー','ファイルコピー')){$null=Resolve-RpaFilePath $v.Destination -ValidateTemplate}
+  $null=Resolve-RpaFilePath $v.Path -ValidateTemplate -AllowRoot:($v.Action -eq 'フォルダを開く')
+  if($v.Action -in @('フォルダコピー','ファイルコピー','フォルダ移動','ファイル移動')){$null=Resolve-RpaFilePath $v.Destination -ValidateTemplate}
+  if($v.Action -in @('フォルダ名変更','ファイル名変更')){$null=Resolve-RpaNewName $v.NewName -ValidateTemplate}
  }
  if($values){
   $row.Cells['Action'].Value=$values.Action;$row.Cells['Value'].Value=$values.Path
-  $row.Cells['Target'].Value=@{Kind='FileSystem';Destination=$values.Destination;Content=$values.Content}|ConvertTo-Json -Compress
+  $row.Cells['Target'].Value=@{Kind='FileSystem';Destination=$values.Destination;NewName=$values.NewName;Content=$values.Content}|ConvertTo-Json -Compress
  }
 }
 $mailSetup=New-Button 'メール作成設定' {
@@ -1104,7 +1176,7 @@ function Invoke-Scenario([switch]$SelectedOnly) {
   if ($SelectedOnly -and $grid.SelectedRows.Count -eq 0) { throw '実行する行を選択してください。' }
   $steps = @(Get-Steps -SelectedOnly:$SelectedOnly); Check-Steps $steps -DecryptSecrets
   $useWebBrowser=@($steps | Where-Object {
-   $_.Action -in @('Web用URLを開く','ウェブ要素クリック','ウェブ要素入力') -or
+   $_.Action -in @('Web用URLを開く','ウェブ要素クリック','ウェブ要素入力','ブラウザ印刷') -or
    ($_.Action -in @('ID入力','パスワード入力','日付入力') -and $_.Target -and ($_.Target|ConvertFrom-Json).Kind -eq 'Web')
   }).Count -gt 0
  } catch { [void][Windows.Forms.MessageBox]::Show($_.Exception.Message,'入力エラー'); return }
@@ -1114,6 +1186,8 @@ function Invoke-Scenario([switch]$SelectedOnly) {
  $script:RpaVariables=@{}
  $flowStack=New-Object 'System.Collections.Generic.List[object]'
  $flowActive=$true
+ $loopPairs=Get-RpaLoopPairs $steps
+ $script:RpaLoopStack=New-Object 'System.Collections.Generic.List[object]'
  $activeStep=$null
  foreach($row in $grid.Rows) { $row.Cells['State'].Value=''; $row.DefaultCellStyle=New-Object Windows.Forms.DataGridViewCellStyle }
  $executionLabel.Text='開始待ち（3秒）'
@@ -1122,11 +1196,41 @@ function Invoke-Scenario([switch]$SelectedOnly) {
  try {
   Write-Log '3秒後に実行します。操作対象を手前に表示してください。'; Wait-Rpa 3000
   $index = 0
-  foreach ($s in $steps) {
+  for($position=0;$position -lt $steps.Count;$position++) {
+   $s=$steps[$position]
    Wait-Rpa 0
-   $activeStep=$s; $index++
+   $activeStep=$s; $index=$position+1
    $excelWrite=$s.Action -eq 'Excelセル入力' -or ($s.Action -eq '日付入力' -and $s.Target -and ($s.Target|ConvertFrom-Json).Kind -eq 'Excel')
    if($flowActive -and $excelWrite -and [int]$s.Delay -eq 0){Start-ExcelWriteBatch}else{Stop-ExcelWriteBatch}
+   if($s.Action -eq '繰り返し開始'){
+    $end=$loopPairs[$position]
+    if($flowActive){
+     $settings=Read-LoopSettings $s
+     $count=Get-RpaLoopCount $s $script:ScenarioDateBase
+    }else{$count=0}
+    if($count -eq 0){
+     for($skip=$position;$skip -le $end;$skip++){Set-StepState $steps[$skip].RowNumber 'スキップ'}
+     $position=$end
+    }else{
+     $name=[string]$settings.VariableName
+     $script:RpaLoopStack.Add([pscustomobject]@{Start=$position;End=$end;Count=$count;Iteration=1;Name=$name;HadPrevious=$script:RpaVariables.ContainsKey($name);Previous=$script:RpaVariables[$name]})
+     $script:RpaVariables[$name]='1'
+     Set-StepState $s.RowNumber ('繰り返し 1 / '+$count)
+    }
+    $activeStep=$null;continue
+   }
+   if($s.Action -eq '繰り返し終了'){
+    $frame=$script:RpaLoopStack[$script:RpaLoopStack.Count-1]
+    Set-StepState $s.RowNumber ('繰り返し '+$frame.Iteration+' / '+$frame.Count)
+    Wait-Rpa ([int]$s.Delay)
+    if($frame.Iteration -lt $frame.Count){
+     $frame.Iteration++
+     $script:RpaVariables[$frame.Name]=$frame.Iteration.ToString([Globalization.CultureInfo]::InvariantCulture)
+     Set-StepState $steps[$frame.Start].RowNumber ('繰り返し '+$frame.Iteration+' / '+$frame.Count)
+     $position=$frame.Start
+    }else{Complete-RpaLoop}
+    $activeStep=$null;continue
+   }
    if($s.Action -in $flowActions){
     Set-StepState $s.RowNumber '実行中'
     $flowActive=Invoke-DateFlow $s $flowStack $flowActive $script:ScenarioDateBase
@@ -1145,6 +1249,8 @@ function Invoke-Scenario([switch]$SelectedOnly) {
    switch ($s.Action) {
     'メール作成' {Invoke-MailDraft $s}
     '変数設定' {Invoke-VariableSet $s}
+    '変数計算' {Invoke-VariableCalculation $s $script:ScenarioDateBase}
+    'ブラウザ印刷' {Invoke-BrowserPrint $s}
     'Outlook受信' {Invoke-OutlookReceive $s}
     'メール本文コピー' {Invoke-MailBodyCopy $s}
     {$_ -in $fileActions} {Invoke-FileStep $s}
@@ -1206,6 +1312,8 @@ function Invoke-Scenario([switch]$SelectedOnly) {
  finally {
   try{Stop-ExcelWriteBatch}catch{Write-Log ('Excelの画面更新設定の復元に失敗しました: '+$_.Exception.Message)}
   $script:running=$false; $grid.Enabled=$true; $grid.ReadOnly=$false
+  while($script:RpaLoopStack.Count -gt 0){Complete-RpaLoop}
+  $script:RpaLoopStack=$null
   $script:ScenarioDateBase=$null
   $script:RpaVariables=$null
   foreach ($b in $toolbar.Controls) { $b.Enabled=$true }; $stop.Enabled=$false

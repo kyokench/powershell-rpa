@@ -4,7 +4,22 @@ function Get-RpaToday {
 }
 function Expand-RpaDateTokens([string]$text, [datetime]$day) {
  $culture=[Globalization.CultureInfo]::InvariantCulture
- [regex]::Replace($text,'\{(年月日|日付|年月|年|月|日)([+-][0-9]{1,5})?\}',[Text.RegularExpressions.MatchEvaluator]{
+ $text=[regex]::Replace($text,'\{日付:([^{}:]{1,100})(?::([年月日])([+-][0-9]{1,5}))?\}',[Text.RegularExpressions.MatchEvaluator]{
+  param($match)
+  $date=$day;$offset=0
+  if($match.Groups[3].Success){$offset=[int]$match.Groups[3].Value}
+  if([Math]::Abs($offset) -gt 36500){throw '日付の加減算が大きすぎます。'}
+  switch($match.Groups[2].Value){
+   '年' {$date=$day.AddYears($offset)}
+   '月' {$date=$day.AddMonths($offset)}
+   '日' {$date=$day.AddDays($offset)}
+  }
+  $format=$match.Groups[1].Value
+  if($format.Length -eq 1 -and $format -cin @('y','M','d')){$format='%'+$format}
+  try{return $date.ToString($format,[Globalization.CultureInfo]::GetCultureInfo('ja-JP'))}
+  catch{throw '日付トークンの書式が正しくありません。例：{日付:yyyyMMdd:月-1}'}
+ })
+ [regex]::Replace($text,'\{(年月日|日付|年月|月日|年|月|日)([+-][0-9]{1,5})?\}',[Text.RegularExpressions.MatchEvaluator]{
   param($match)
   $part=$match.Groups[1].Value;$offset=0
   if($match.Groups[2].Success){$offset=[int]$match.Groups[2].Value}
@@ -18,6 +33,7 @@ function Expand-RpaDateTokens([string]$text, [datetime]$day) {
   switch($part){
    '年月' {$date.ToString("yyyy'年'M'月'",$culture)}
    '年月日' {$date.ToString("yyyy'年'M'月'd'日'",$culture)}
+   '月日' {$date.ToString("M'月'd'日'",$culture)}
    '日付' {$date.ToString('yyyy.MM.dd',$culture)}
    '年' {$date.ToString('yyyy',$culture)}
    '月' {$date.Month.ToString($culture)}
@@ -29,8 +45,13 @@ function Assert-RpaVariableName([string]$name) {
  if($name -notmatch '^[\p{L}_][\p{L}\p{Nd}_]{0,63}\z'){throw '変数名は文字または _ で始め、文字・数字・_ で64文字以内にしてください。'}
 }
 function Expand-RpaVariables([string]$text,[switch]$ValidateTemplate) {
- [regex]::Replace($text,'\{変数:([^{}]*)\}',[Text.RegularExpressions.MatchEvaluator]{
+ [regex]::Replace($text,'\{(?:変数:([^{}]*)|(繰り返し回数))\}',[Text.RegularExpressions.MatchEvaluator]{
   param($match)
+  if($match.Groups[2].Success){
+   if($ValidateTemplate){return '1'}
+   if($null -eq $script:RpaLoopStack -or $script:RpaLoopStack.Count -eq 0){throw '繰り返し回数は繰り返し処理の中で使用してください。'}
+   return ([int]$script:RpaLoopStack[$script:RpaLoopStack.Count-1].Iteration).ToString([Globalization.CultureInfo]::InvariantCulture)
+  }
   $name=$match.Groups[1].Value
   Assert-RpaVariableName $name
   if($ValidateTemplate){return '変数値'}
@@ -80,6 +101,8 @@ function Get-DateInputText($step, [datetime]$Today=(Get-RpaToday), [switch]$Vali
   default {throw '日付入力設定で基準日を選択してください。'}
  }
  $format=[string]$step.Value
+ if($format -ceq 'yyyymm'){$format='yyyyMM'}
+ if($format -ceq 'yyyy年mm月'){$format='yyyy年MM月'}
  # M and d alone are .NET standard formats; force their custom-format meaning.
  if($format.Length -eq 1 -and $format -cin @('y','M','d')){$format='%'+$format}
  try{$date.AddDays($offset).ToString($format,[Globalization.CultureInfo]::GetCultureInfo('ja-JP'))}

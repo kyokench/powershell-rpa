@@ -26,7 +26,7 @@ function Wait-WebTask($task) {
  while(-not $task.IsCompleted){Wait-Rpa 15}
  $task.GetAwaiter().GetResult()
 }
-function Invoke-WebProtocol($page,[string]$method,$parameters) {
+function Invoke-WebProtocol($page,[string]$method,$parameters,[int]$TimeoutMs=8000,[int]$MaxResponseBytes=4194304) {
  Wait-Rpa 0
  $base=Get-WebEndpoint
  if(-not $base){throw '専用Webブラウザへの接続が切れました。'}
@@ -34,7 +34,7 @@ function Invoke-WebProtocol($page,[string]$method,$parameters) {
  if($uri.Scheme -ne 'ws' -or $uri.Host -notin @('127.0.0.1','localhost') -or $uri.Port -ne ([uri]$base).Port){throw '専用ブラウザ以外には接続できません。'}
  $socket=New-Object Net.WebSockets.ClientWebSocket
  $timeout=New-Object Threading.CancellationTokenSource
- $timeout.CancelAfter(8000)
+ $timeout.CancelAfter($TimeoutMs)
  try {
   Wait-WebTask ($socket.ConnectAsync($uri,$timeout.Token))
   $json=@{id=1;method=$method;params=$parameters}|ConvertTo-Json -Depth 20 -Compress
@@ -48,7 +48,7 @@ function Invoke-WebProtocol($page,[string]$method,$parameters) {
      $received=Wait-WebTask ($socket.ReceiveAsync([ArraySegment[byte]]::new($buffer),$timeout.Token))
      if($received.MessageType -eq [Net.WebSockets.WebSocketMessageType]::Close){throw 'ブラウザへの接続が閉じられました。'}
      $stream.Write($buffer,0,$received.Count)
-     if($stream.Length -gt 4194304){throw 'ブラウザの応答が大きすぎます。'}
+     if($stream.Length -gt $MaxResponseBytes){throw 'ブラウザの応答が大きすぎます。'}
     } while(-not $received.EndOfMessage)
     $reply=[Text.Encoding]::UTF8.GetString($stream.ToArray())|ConvertFrom-Json
    } finally {$stream.Dispose()}

@@ -3,12 +3,14 @@
  if($target.Kind -ne 'FileSystem'){throw '「ファイル・フォルダ設定」で操作を設定してください。'}
  return $target
 }
-function Resolve-RpaFilePath([string]$value,[switch]$ValidateTemplate) {
+function Resolve-RpaFilePath([string]$value,[switch]$ValidateTemplate,[switch]$AllowRoot) {
  $day=if($script:ScenarioDateBase){$script:ScenarioDateBase}else{Get-RpaToday}
  $path=Expand-RpaVariables (Expand-RpaDateTokens $value $day) -ValidateTemplate:$ValidateTemplate
+ if($AllowRoot -and $path -match '^\\\\[^\\/]+\\[^\\/]+\\?$'){$path=$path.TrimEnd('\')+'\'}
  if($path -notmatch '^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+\\[^\\/]+\\)' -or $path -match '[*?]' -or $path.Substring(2).Contains(':')){throw 'ファイル・フォルダにはドライブまたは共有フォルダから始まる絶対パスを指定してください。ワイルドカードは使用できません。'}
  $full=[IO.Path]::GetFullPath($path).TrimEnd('\','/')
  $root=[IO.Path]::GetPathRoot($full).TrimEnd('\','/')
+ if($full -eq $root -and $AllowRoot){return $root+'\'}
  if($full -eq $root){throw 'ドライブや共有フォルダのルート自体は操作できません。'}
  return $full
 }
@@ -40,11 +42,42 @@ function Assert-RpaPlainTree([string]$path) {
   if([IO.Directory]::Exists($entry)){Assert-RpaPlainTree $entry}
  }
 }
+function Resolve-RpaNewName([string]$value,[switch]$ValidateTemplate) {
+ $day=if($script:ScenarioDateBase){$script:ScenarioDateBase}else{Get-RpaToday}
+ $name=Expand-RpaVariables (Expand-RpaDateTokens $value $day) -ValidateTemplate:$ValidateTemplate
+ if([string]::IsNullOrWhiteSpace($name) -or $name -in @('.','..') -or $name.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ge 0 -or $name.EndsWith('.') -or $name.EndsWith(' ')){throw '新しい名前はファイル名・フォルダ名だけで指定してください。パスや使用できない文字は含められません。'}
+ return $name
+}
 function Invoke-FileStep($step) {
  $settings=Read-FileTarget $step.Target
- $path=Resolve-RpaFilePath $step.Value
+ $path=Resolve-RpaFilePath $step.Value -AllowRoot:($step.Action -eq 'フォルダを開く')
  Assert-RpaPlainPath $path
  switch($step.Action){
+  'フォルダを開く' {
+   if(-not [IO.Directory]::Exists($path)){throw '開くフォルダが見つかりません。'}
+   Start-Process -FilePath 'explorer.exe' -ArgumentList ('"'+$path.TrimEnd('\')+'\."') -ErrorAction Stop
+  }
+  {$_ -in @('ファイル移動','フォルダ移動','ファイル名変更','フォルダ名変更')} {
+   $isFolder=$step.Action -in @('フォルダ移動','フォルダ名変更')
+   if($isFolder){
+    if(-not [IO.Directory]::Exists($path)){throw '操作元のフォルダが見つかりません。'}
+    Assert-RpaPlainTree $path
+   }elseif(-not [IO.File]::Exists($path)){throw '操作元のファイルが見つかりません。'}
+   $rename=$step.Action -in @('ファイル名変更','フォルダ名変更')
+   if($rename){
+    $name=Resolve-RpaNewName $settings.NewName
+    $destination=Join-Path ([IO.Path]::GetDirectoryName($path)) $name
+   }else{$destination=Resolve-RpaFilePath $settings.Destination}
+   Assert-RpaPlainPath $destination
+   if($destination.Equals($path,[StringComparison]::OrdinalIgnoreCase) -or ($isFolder -and $destination.StartsWith($path+'\',[StringComparison]::OrdinalIgnoreCase))){throw '操作先には元の場所や元フォルダ配下とは異なる場所を指定してください。'}
+   if(Test-Path -LiteralPath $destination){throw '操作先が既に存在します。別の名前・場所を指定してください。'}
+   if(-not [IO.Directory]::Exists([IO.Path]::GetDirectoryName($destination))){throw '操作先の親フォルダを先に作成してください。'}
+   Wait-Rpa 0
+   Add-Type -AssemblyName Microsoft.VisualBasic
+   if($isFolder){[Microsoft.VisualBasic.FileIO.FileSystem]::MoveDirectory($path,$destination,$false)}
+   else{[Microsoft.VisualBasic.FileIO.FileSystem]::MoveFile($path,$destination,$false)}
+  }
+
   'フォルダ作成' {[void][IO.Directory]::CreateDirectory($path)}
   'ファイル作成' {
    $content=Expand-RpaVariables (Expand-RpaDateTokens ([string]$settings.Content) $script:ScenarioDateBase)

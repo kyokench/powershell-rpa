@@ -56,7 +56,7 @@ function Save-ExcelBeforeClose {
 }
 function Resolve-ExcelSaveAsPath([string]$value,[datetime]$day,[switch]$ValidateTemplate) {
  $path=Expand-RpaVariables (Expand-RpaDateTokens $value $day) -ValidateTemplate:$ValidateTemplate
- if($path -notmatch '^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+\\[^\\/]+\\)' -or $path -match '[*?]'){throw '保存先はExcelファイル名を含めた絶対パスを指定してください。'}
+ if($path -notmatch '^(?:[A-Za-z]:[\\/]|\\\\[^\\/]+\\[^\\/]+\\)' -or $path -match '[*?]'){throw 'Excelファイル名を含めた絶対パスを指定してください。'}
  $path=[IO.Path]::GetFullPath($path)
  if([IO.Path]::GetExtension($path).ToLowerInvariant() -notin @('.xlsx','.xlsm','.xlsb','.xls')){throw '保存形式はxlsx、xlsm、xlsb、xlsを指定してください。'}
  return $path
@@ -104,7 +104,7 @@ function Invoke-ExcelStep($step){
  $day=if($script:ScenarioDateBase){$script:ScenarioDateBase}else{Get-RpaToday}
  switch($step.Action){
   'Excelブックを開く' {
-   $path=[IO.Path]::GetFullPath([string]$step.Value)
+   $path=Resolve-ExcelSaveAsPath $step.Value $day
    if(-not (Test-Path -LiteralPath $path -PathType Leaf)){throw '指定したExcelファイルが見つかりません。'}
    if([IO.Path]::GetExtension($path) -notin @('.xlsx','.xlsm','.xlsb','.xls')){throw 'Excelファイル（xlsx/xlsm/xlsb/xls）を指定してください。'}
    if($script:ExcelBook){
